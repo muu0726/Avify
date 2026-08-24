@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avify — Fast, Secure &amp; In-Browser AVI to MP4 Converter</title>
+<meta name="description" content="AVI動画をMP4に一括変換。ブラウザ内で処理が完結するため、動画データはサーバーに一切送信されません。">
+<meta name="theme-color" content="#080b12">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M11 9.5v13l11-6.5z' fill='%23fff'/%3E%3C/svg%3E">
+
+<!-- SharedArrayBuffer を GitHub Pages で有効化する（COOP/COEP を Service Worker で注入）。
+     head の先頭・classic script・defer なしで読み込む必要がある。初回訪問時に1度だけ自動リロードが走る。 -->
+<script src="coi-serviceworker.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+
+<header class="site-header">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="34" height="34">
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#22d3ee"/>
+        </linearGradient></defs>
+        <rect width="32" height="32" rx="9" fill="url(#lg)"/>
+        <path d="M11 9.5v13l11-6.5z" fill="#fff"/>
+      </svg>
+    </span>
+    <span class="brand-text">
+      <span class="brand-name">Avify</span>
+      <span class="brand-tagline">Fast, Secure &amp; In-Browser AVI to MP4 Converter</span>
+    </span>
+  </div>
+  <a class="ghost-link" href="https://github.com/muu0726/Avify" target="_blank" rel="noopener noreferrer">
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    GitHub
+  </a>
+</header>
+
+<main class="wrap">
+
+  <p class="privacy-badge">
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+    </svg>
+    動画データはサーバーに一切送信されません（完全ローカル処理）
+  </p>
+
+  <section class="engine card" id="engineBar" data-state="boot" aria-live="polite">
+    <span class="engine-dot" aria-hidden="true"></span>
+    <div class="engine-body">
+      <p class="engine-text" id="engineText">変換エンジンを準備しています…</p>
+      <div class="bar engine-progress" id="engineProgressWrap" hidden>
+        <div class="bar-fill" id="engineProgress" style="width:0%"></div>
+      </div>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" id="engineRetry" hidden>再試行</button>
+  </section>
+
+  <section class="dropzone" id="dropzone" tabindex="0" role="button"
+           aria-label="AVIファイルを選択、またはドラッグ＆ドロップ">
+    <svg class="dz-icon" viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 15v3.5A2.5 2.5 0 0 1 18.5 21h-13A2.5 2.5 0 0 1 3 18.5V15"/>
+      <path d="M12 3v12"/><path d="M7.5 8.5 12 3l4.5 5.5"/>
+    </svg>
+    <p class="dz-title">AVIファイルをドラッグ＆ドロップ</p>
+    <p class="dz-sub">クリックして選択することもできます（複数選択可）</p>
+    <input type="file" id="fileInput" multiple accept=".avi,video/x-msvideo,video/avi,video/msvideo" hidden>
+  </section>
+
+  <section class="card queue" id="queueSection" hidden>
+    <div class="queue-head">
+      <div class="queue-summary">
+        <h2 class="queue-title">変換キュー</h2>
+        <p class="queue-counts" id="queueCounts"></p>
+      </div>
+      <div class="queue-total">
+        <div class="bar" role="progressbar" id="totalBar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="全体の進捗">
+          <div class="bar-fill" id="totalProgress" style="width:0%"></div>
+        </div>
+        <span class="queue-total-pct" id="totalPct">0%</span>
+      </div>
+    </div>
+    <ul class="file-list" id="fileList"></ul>
+  </section>
+
+  <section class="actions" id="actions" hidden>
+    <button type="button" class="btn btn-primary" id="btnConvert">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4l14 8-14 8z"/></svg>
+      変換開始
+    </button>
+    <button type="button" class="btn btn-danger" id="btnCancel" hidden>
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      キャンセル
+    </button>
+    <button type="button" class="btn btn-accent" id="btnZip" disabled>
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v3.5A2.5 2.5 0 0 1 18.5 21h-13A2.5 2.5 0 0 1 3 18.5V15"/><path d="M12 3v12"/><path d="M7.5 9.5 12 15l4.5-5.5"/></svg>
+      <span id="btnZipLabel">ZIPで一括ダウンロード</span>
+    </button>
+    <button type="button" class="btn btn-ghost" id="btnClear">全クリア</button>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <p>Powered by <strong>ffmpeg.wasm</strong> ・ すべての処理はあなたのブラウザ内で完結します。</p>
+  <p class="footer-sub" id="footerMode"></p>
+</footer>
+
+<dialog class="preview" id="previewDialog" aria-label="変換結果のプレビュー">
+  <div class="preview-head">
+    <p class="preview-name" id="previewName"></p>
+    <button type="button" class="icon-btn" id="previewClose" aria-label="閉じる">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <video class="preview-video" id="previewVideo" controls playsinline></video>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+<template id="itemTemplate">
+  <li class="file-item" data-status="queued">
+    <div class="fi-main">
+      <span class="fi-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+      </span>
+      <div class="fi-info">
+        <p class="fi-name"></p>
+        <p class="fi-meta"><span class="fi-size"></span><span class="fi-note"></span></p>
+      </div>
+      <span class="status-badge"></span>
+    </div>
+    <div class="bar fi-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="bar-fill"></div>
+    </div>
+    <div class="fi-actions">
+      <button type="button" class="icon-btn act-preview" title="プレビュー再生" aria-label="プレビュー再生" hidden>
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l13 8-13 8z"/></svg>
+      </button>
+      <button type="button" class="icon-btn act-download" title="MP4をダウンロード" aria-label="MP4をダウンロード" hidden>
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7.5 9.5 12 15l4.5-5.5"/><path d="M4 19h16"/></svg>
+      </button>
+      <button type="button" class="icon-btn act-remove" title="リストから削除" aria-label="リストから削除">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/></svg>
+      </button>
+    </div>
+    <p class="fi-error" hidden></p>
+  </li>
+</template>
+
+<script src="vendor/ffmpeg/ffmpeg.js"></script>
+<script src="vendor/ffmpeg-util.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="script.js"></script>
+</body>
+</html>
