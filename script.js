@@ -30,12 +30,42 @@
   const CORE_MT = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.10/dist/umd';
   const CORE_ST = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd';
 
+  /**
+   * libx264 に渡すスレッド数。**必ず明示すること。**
+   *
+   * 省略すると x264 は `論理コア数 * 1.5` 個のフレームスレッドを立てようとする。
+   * x264 は解像度が上がるほど多くのスレッドを使うため、320x240 までは問題なく
+   * 通るのに 640x480 以上で emscripten の pthread プールを超え、
+   * `frame= 1` を出したまま**永久にデッドロックする**（実測: 12コア環境で
+   * 640x480 が 60 秒経っても 1 フレームも進まない）。
+   * 実測では 4 までが安全で、8 にすると pthread ワーカーが
+   * `RuntimeError: function signature mismatch` でクラッシュする。
+   *
+   * なお ffmpeg CLI の `-threads` は位置で意味が変わる。`-i` より前は
+   * デコーダ、出力ファイル直前はエンコーダに効く。**両方**に渡す必要がある。
+   */
+  const ENCODE_THREADS = Math.max(1, Math.min(4, navigator.hardwareConcurrency || 4));
+
+  /**
+   * 品質プリセット。wasm では veryfast より遅いプリセットは割に合わない
+   * （実測: 30秒/640x480 の変換が veryfast 9.9秒に対し fast は 37.2秒で
+   * ファイルサイズはむしろ増えた）。そのため速度側だけ段階を用意している。
+   */
+  const PRESETS = {
+    speed:    { preset: 'ultrafast', crf: 26, label: '高速' },
+    balanced: { preset: 'veryfast',  crf: 23, label: '標準' },
+    quality:  { preset: 'veryfast',  crf: 20, label: '高画質' },
+  };
+  const DEFAULT_PRESET = 'balanced';
+
   /** この本数を変換するごとにエンジンを作り直して wasm ヒープを解放する */
   const RELOAD_EVERY = 3;
   /** 注意バッジを出すサイズ */
   const WARN_SIZE  = 500 * 1024 * 1024;
   /** 強い警告を出すサイズ(wasm のヒープ上限が現実的な壁になる) */
   const RISKY_SIZE = 1024 * 1024 * 1024;
+  /** これだけ進捗が動かなければ「止まって見える」ことを UI で明示する */
+  const STALL_WARN_SEC = 45;
 
   const STATUS_LABEL = {
     queued:     '待機中',
@@ -64,6 +94,8 @@
     totalProgress:  $('totalProgress'),
     totalPct:       $('totalPct'),
     actions:        $('actions'),
+    qualitySection: $('qualitySection'),
+    qualityHint:    $('qualityHint'),
     btnConvert:     $('btnConvert'),
     btnCancel:      $('btnCancel'),
     btnZip:         $('btnZip'),
@@ -96,6 +128,7 @@
     /** 変換中のアイテム(progress/log イベントの宛先) */
     current: null,
     seq: 0,
+    quality: DEFAULT_PRESET,
   };
 
   /**
@@ -303,22 +336,42 @@
      ============================================================ */
 
   const progressTracker = {
-    duration: 0,   // 秒。ログの Duration: から取得
+    duration: 0,      // 秒。ログの Duration: から取得
     lastRatio: 0,
     gotSignal: false,
-    reset() { this.duration = 0; this.lastRatio = 0; this.gotSignal = false; },
+    fps: 0,           // ログの fps= から
+    speed: 0,         // ログの speed=（実時間に対する倍率）
+    lastAdvance: 0,   // 最後に進捗が動いた時刻(performance.now)
+    reset() {
+      this.duration = 0; this.lastRatio = 0; this.gotSignal = false;
+      this.fps = 0; this.speed = 0; this.lastAdvance = performance.now();
+    },
   };
 
   const RE_DURATION = /Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)/;
   const RE_TIME     = /time=\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)/;
+  const RE_FPS      = /\bfps=\s*([\d.]+)/;
+  const RE_SPEED    = /\bspeed=\s*([\d.]+)x/;
 
   function hmsToSeconds(h, m, s) {
     return Number(h) * 3600 + Number(m) * 60 + Number(s);
   }
 
+  /** 秒数を「約1分20秒」のような日本語に */
+  function formatEta(seconds) {
+    if (!isFinite(seconds) || seconds <= 0) return '';
+    if (seconds < 5) return 'まもなく完了';
+    if (seconds < 60) return `残り 約${Math.max(5, Math.round(seconds / 5) * 5)}秒`;
+    const min = Math.floor(seconds / 60);
+    const sec = Math.round((seconds % 60) / 10) * 10;
+    if (min >= 10) return `残り 約${min}分`;
+    return sec > 0 ? `残り 約${min}分${sec}秒` : `残り 約${min}分`;
+  }
+
   /**
    * ffmpeg.wasm の progress イベントは入力によっては 0 のまま張り付くため、
    * ログの Duration: と time= からも進捗を推定する。
+   * あわせて fps= / speed= を拾い、残り時間の目安を出す。
    */
   function onFfmpegLog({ message }) {
     if (!state.current || typeof message !== 'string') return;
@@ -327,13 +380,34 @@
       const d = RE_DURATION.exec(message);
       if (d) progressTracker.duration = hmsToSeconds(d[1], d[2], d[3]);
     }
+
+    const f = RE_FPS.exec(message);
+    if (f) progressTracker.fps = Number(f[1]);
+    const sp = RE_SPEED.exec(message);
+    if (sp) progressTracker.speed = Number(sp[1]);
+
     if (progressTracker.duration > 0) {
       const t = RE_TIME.exec(message);
       if (t) {
         const sec = hmsToSeconds(t[1], t[2], t[3]);
         applyProgress(sec / progressTracker.duration);
+        renderStat(state.current, sec);
       }
     }
+  }
+
+  /** 変換中の行に「92 fps ・ 残り 約12秒」を出す */
+  function renderStat(item, elapsedMediaSec) {
+    if (!item || item.status !== 'converting') return;
+    const { fps, speed, duration } = progressTracker;
+    const parts = [];
+    if (fps > 0) parts.push(`${fps >= 10 ? Math.round(fps) : fps.toFixed(1)} fps`);
+    if (speed > 0 && duration > 0) {
+      const remain = (duration - elapsedMediaSec) / speed;
+      const eta = formatEta(remain);
+      if (eta) parts.push(eta);
+    }
+    item.node.querySelector('.fi-stat').textContent = parts.join(' ・ ');
   }
 
   function onFfmpegProgress({ progress }) {
@@ -350,8 +424,10 @@
     const clamped = Math.min(Math.max(ratio, 0), 0.999);
     if (clamped <= item.progress) return;      // 逆行させない
     progressTracker.gotSignal = true;
+    progressTracker.lastAdvance = performance.now();
     item.progress = clamped;
     item.node.querySelector('.fi-bar').classList.remove('indeterminate');
+    item.node.classList.remove('stalled');
     renderProgress(item);
     renderTotals();
   }
@@ -502,10 +578,33 @@
     el.queueCounts.textContent = parts.join(' ・ ');
   }
 
+  const QUALITY_HINT = {
+    speed:    '最速。ファイルサイズは大きめになります',
+    balanced: '速度と画質のバランス（推奨）',
+    quality:  '標準と同じ速度で高画質。サイズは大きめ',
+  };
+
+  function setQuality(next) {
+    if (!PRESETS[next] || state.running) return;
+    state.quality = next;
+    for (const btn of document.querySelectorAll('.seg')) {
+      const on = btn.dataset.quality === next;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-checked', String(on));
+    }
+    el.qualityHint.textContent = QUALITY_HINT[next];
+  }
+
+  for (const btn of document.querySelectorAll('.seg')) {
+    btn.addEventListener('click', () => setQuality(btn.dataset.quality));
+  }
+
   function renderAll() {
     const hasItems = state.items.length > 0;
     el.queueSection.hidden = !hasItems;
     el.actions.hidden = !hasItems;
+    el.qualitySection.hidden = !hasItems;
+    for (const btn of document.querySelectorAll('.seg')) btn.disabled = state.running;
 
     const doneCount = state.items.filter((it) => it.status === 'done').length;
     // 中止したファイルは「変換開始」でそのまま再開できる
@@ -526,6 +625,31 @@
   /* ============================================================
      変換キュー
      ============================================================ */
+
+  /**
+   * ffmpeg の引数を組み立てる。
+   * `-threads` はデコーダ側(`-i` より前)とエンコーダ側(出力直前)の両方に必要。
+   * 詳細は ENCODE_THREADS の説明を参照。
+   */
+  function buildArgs(inName, outName) {
+    const p = PRESETS[state.quality] || PRESETS[DEFAULT_PRESET];
+    const threads = String(ENCODE_THREADS);
+    return [
+      '-threads', threads,          // デコーダ側
+      '-i', inName,
+      '-c:v', 'libx264',
+      '-preset', p.preset,
+      '-crf', String(p.crf),
+      '-pix_fmt', 'yuv420p',
+      // yuv420p は偶数解像度が前提。奇数サイズの AVI でも落ちないよう丸める
+      '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-movflags', '+faststart',
+      '-threads', threads,          // エンコーダ側（これが無いとデッドロックする）
+      outName,
+    ];
+  }
 
   /** 変換対象にできる状態か(中止したものは再開できる) */
   function isRunnable(item) {
@@ -591,25 +715,25 @@
       if (!progressTracker.gotSignal) bar.classList.add('indeterminate');
     }, 3000);
 
+    // 見張り: 進捗が長時間止まったら「止まっているように見える」ことを明示し、
+    // 黙って待たせない（キャンセルできることを伝える）
+    const watchdog = setInterval(() => {
+      if (item.status !== 'converting') return;
+      const idleSec = (performance.now() - progressTracker.lastAdvance) / 1000;
+      if (idleSec >= STALL_WARN_SEC) {
+        item.node.classList.add('stalled');
+        item.node.querySelector('.fi-stat').textContent =
+          `応答がありません（${Math.round(idleSec)}秒）… キャンセルできます`;
+      }
+    }, 5000);
+
     let failure = null;
 
     try {
       const ffmpeg = state.ffmpeg;
       await ffmpeg.writeFile(inName, await fetchFile(item.file));
 
-      const code = await ffmpeg.exec([
-        '-i', inName,
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '23',
-        '-pix_fmt', 'yuv420p',
-        // yuv420p は偶数解像度が前提。奇数サイズの AVI でも落ちないよう丸める
-        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-movflags', '+faststart',
-        outName,
-      ]);
+      const code = await ffmpeg.exec(buildArgs(inName, outName));
 
       if (code !== 0) throw new Error(`ffmpeg が終了コード ${code} で失敗しました`);
 
@@ -629,7 +753,10 @@
       }
     } finally {
       clearTimeout(indeterminateTimer);
+      clearInterval(watchdog);
       bar.classList.remove('indeterminate');
+      item.node.classList.remove('stalled');
+      item.node.querySelector('.fi-stat').textContent = '';
       state.current = null;
 
       // 仮想ファイルシステムを必ず片付ける(terminate 済みなら失敗するので握りつぶす)
@@ -824,7 +951,8 @@
       + ' 初回アクセス時は自動リロード後に有効化されます。');
   }
   el.footerMode.textContent =
-    `crossOriginIsolated: ${self.crossOriginIsolated ? 'true' : 'false'}`;
+    `crossOriginIsolated: ${self.crossOriginIsolated ? 'true' : 'false'} / エンコードスレッド: ${ENCODE_THREADS}`;
+  setQuality(DEFAULT_PRESET);
   renderAll();
 
   console.info('[Avify] crossOriginIsolated =', self.crossOriginIsolated,

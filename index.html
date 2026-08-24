@@ -85,6 +85,18 @@
     <ul class="file-list" id="fileList"></ul>
   </section>
 
+  <section class="quality card" id="qualitySection" hidden>
+    <div class="quality-label">
+      <span class="quality-title">変換モード</span>
+      <span class="quality-hint" id="qualityHint"></span>
+    </div>
+    <div class="segmented" role="radiogroup" aria-label="変換モード">
+      <button type="button" class="seg" role="radio" data-quality="speed"    aria-checked="false">高速</button>
+      <button type="button" class="seg" role="radio" data-quality="balanced" aria-checked="true">標準</button>
+      <button type="button" class="seg" role="radio" data-quality="quality"  aria-checked="false">高画質</button>
+    </div>
+  </section>
+
   <section class="actions" id="actions" hidden>
     <button type="button" class="btn btn-primary" id="btnConvert">
       <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4l14 8-14 8z"/></svg>
@@ -128,7 +140,7 @@
       </span>
       <div class="fi-info">
         <p class="fi-name"></p>
-        <p class="fi-meta"><span class="fi-size"></span><span class="fi-note"></span></p>
+        <p class="fi-meta"><span class="fi-size"></span><span class="fi-note"></span><span class="fi-stat"></span></p>
       </div>
       <span class="status-badge"></span>
     </div>

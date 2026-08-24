@@ -21,7 +21,16 @@ AVI 動画を MP4 に一括変換する Web アプリです。変換は [ffmpeg.
 - 変換結果のインラインプレビュー再生
 - ダークモード基調のカスタム UI（外部 CSS・Web フォントの読み込みなし）
 
-変換設定は H.264 (libx264, CRF 23, preset veryfast) + AAC 128kbps、`-movflags +faststart` 付きです。
+変換設定は H.264 (libx264) + AAC 128kbps、`-movflags +faststart` 付き。UI から 3 段階の変換モードを選べます。
+
+| モード | preset / CRF | 30秒・640x480 の実測 | 出力サイズ |
+|---|---|---|---|
+| 高速 | ultrafast / 26 | **1.5 秒** | 4.3 MB |
+| 標準（既定） | veryfast / 23 | **10.2 秒** | 2.5 MB |
+| 高画質 | veryfast / 20 | 標準と同程度 | 大きめ |
+
+wasm では veryfast より遅い preset は割に合いません（同じ素材で `fast` は 37.2 秒かかり、
+ファイルサイズはむしろ veryfast より大きくなりました）。そのため速度側にだけ段階を設けています。
 
 ---
 
@@ -60,6 +69,15 @@ jsDelivr は `Cross-Origin-Resource-Policy: cross-origin` を返すため COEP �
 
 > 実装上の注意（ハマりどころ）
 >
+> - **`-threads` を明示しないと 640x480 以上でデッドロックします。** これが最重要。
+>   省略すると x264 は `論理コア数 * 1.5` 個のフレームスレッドを立てようとしますが、
+>   x264 が使うスレッド数は解像度に比例して増えるため、320x240 までは通るのに
+>   640x480 以上で emscripten の pthread プールを超え、`frame= 1` を出したまま
+>   **永久に止まります**（12コア環境で 60 秒経っても 1 フレームも進まないことを実測）。
+>   実測で安全なのは 4 まで。8 にすると pthread ワーカーが
+>   `RuntimeError: function signature mismatch` でクラッシュします。
+>   なお ffmpeg CLI の `-threads` は位置で意味が変わり、`-i` より前はデコーダ、
+>   出力ファイル直前はエンコーダに効きます。**両方に渡す**必要があります。
 > - `ffmpeg.load()` に `classWorkerURL` を **渡してはいけません**。0.12.15 の UMD ビルドは
 >   この引数をビルド時にリークした `file:///...` の絶対パス基準で解決し、さらに Worker を
 >   `type:"module"` で生成しますが、ワーカー本体は `importScripts()` を使うクラシックワーカー
